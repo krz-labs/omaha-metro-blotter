@@ -2,7 +2,7 @@
 # window; records that age out of those feeds exist nowhere else. This job is
 # the only thing keeping them, so ci/pull-publish.sh refuses to publish an
 # archive smaller than the one it started with. The archive is metro.db.gz on
-# the release tagged archive; the site is pushed to the pages branch.
+# the release tagged archive; the site is deployed with actions/deploy-pages.
 name: daily pull
 
 on:
@@ -15,6 +15,8 @@ on:
 permissions:
   contents: write
   issues: write
+  pages: write
+  id-token: write
 
 concurrency:
   group: archive
@@ -24,6 +26,9 @@ jobs:
   pull:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -33,17 +38,17 @@ jobs:
           python-version: "3.14"
       - run: python3 -m venv .venv && .venv/bin/pip install -q -r requirements-ingest.txt
       - run: sh ci/pull-publish.sh
-      - name: Build and deploy the site
+      - name: Build the site
         run: |
           set -e
           export PATH="$PWD/.venv/bin:$PATH" DB=raw_data/metro.db
           .venv/bin/pip install -q -r requirements.txt
           python build_site.py
-          cd site && git init -q -b pages
-          git -c user.name=ci -c user.email=ci@users.noreply.github.com add -A
-          git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -q -m "site $(date -u '+%Y-%m-%d %H:%M')"
-          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" pages:pages
-          echo "site deployed"
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
       # Opens an issue assigned to the maintainer once the newest Flock export
       # is 21 days old, and closes it when a fresh one is committed. The portal
       # keeps 30 days.
