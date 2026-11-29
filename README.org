@@ -1,217 +1,125 @@
-#+title: omaha metro blotter
+#+title: Omaha Public Safety Archive
+#+subtitle: Long-term archive and analysis of police activity and ALPR surveillance across the Omaha–Council Bluffs metropolitan area
 
-support this project through [[https://github.com/sponsors/ccleberg][github sponsors]].
+Support this project through [[https://github.com/sponsors/ccleberg][GitHub Sponsors]].
 
-* what
-an archive of police activity and alpr surveillance across the
-omaha metro, pulled from the agencies' own feeds. sarpy county,
-council bluffs and the flock portals all serve rolling windows and
-delete what falls outside them; this keeps it.
+* Overview
+Public safety and automated license plate reader (ALPR) transparency feeds across the Omaha–Council Bluffs metro area largely operate on rolling windows—deleting historical records once they age out.
 
-* coverage
-#+begin_example
-omaha pd                dcgis arcgis view, 2022-01-01 onward,
-                        nibrs offence records, updated daily.
-                        no stop or disposition data.
-bellevue pd             sarpy county publiccrimemap, cad calls
-papillion pd            for service with stop type, disposition
-la vista pd             and category. rolling 12-month window:
-sarpy county so         records age out of the feed, so the local
-                        archive is the only long-term copy. gretna
-                        and springfield appear as fire only; their
-                        police departments do not report to it.
-council bluffs pd       cbpd public cfs feed, refreshed every ten
-                        minutes, rolling 12-month window. stop
-                        type, disposition, priority, response time.
-                        street addresses withheld; points exact.
-ralston pd              no machine-readable feed. absent.
-#+end_example
+*Omaha Public Safety Archive* continuously ingests, versions, and archives these public feeds into a durable SQLite database, tracks post-publication record amendments, and publishes a self-contained static dashboard to GitHub Pages alongside an interactive local exploration app.
 
-#+begin_example
-alpr cameras            openstreetmap via overpass, the same data
-                        deflock renders. 169 nodes in the metro
-                        bbox. odbl, attribution required.
-#+end_example
+* Data Coverage
 
-#+begin_example
-alpr searches           flock transparency portals. council bluffs
-                        publishes a downloadable 30-day search
-                        audit; sarpy county and douglas county
-                        publish counts but no export. omaha pd has
-                        no portal.
-#+end_example
+** Police Incidents & Calls for Service
+| Agency / Jurisdiction | Source Feed | Window & Cadence | Notes |
+|-----------------------+-------------+------------------+-------|
+| *Omaha PD* | DCGIS ArcGIS View + 2015–2021 CSV archive | 2015–present; updated daily | NIBRS offense records only; no traffic stop or disposition data. |
+| *Bellevue PD, Papillion PD, La Vista PD, Sarpy County SO* | Sarpy County PublicCrimeMap | Rolling 12-month window | CAD calls for service with stop type, disposition, and category. Gretna and Springfield appear as fire-only; their police departments do not report to this feed. |
+| *Council Bluffs PD* | CBPD Public CFS Feed | Rolling 12-month window; refreshed every 10 min | Includes stop type, disposition, priority, and response time. Street addresses are withheld, though coordinates are exact. |
+| *Ralston PD* | /None/ | — | No machine-readable public feed available; absent from archive. |
+| *Douglas County SO* | /None/ | — | Publishes no incident or CFS feed (only aggregate Flock portal counts). |
 
-* setup
+** ALPR Infrastructure & Search Audits
+| Dataset | Source | Coverage & Licensing | Notes |
+|---------+--------+----------------------+-------|
+| *ALPR Cameras* | OpenStreetMap via Overpass API | Metro bounding box (169 nodes at baseline) | Same underlying dataset rendered by DeFlock. Licensed under ODbL (attribution required). |
+| *ALPR Search Audits* | Flock Safety Transparency Portals | Rolling 30-day window | Council Bluffs publishes a downloadable 30-day search audit CSV. Sarpy County and Douglas County publish aggregate counts without exports; Omaha PD has no portal. |
+
+* Architecture & Data Integrity
+
+** Immutable History & Amendment Tracking
+Agencies frequently modify records after initial publication (e.g., updating a disposition, reopening a case, or withdrawing a record). To preserve an auditable history:
+- =incidents= stores each record *as first observed* and is never updated in place.
+- =incident_amendments= records every distinct subsequent version observed, keyed on a normalized payload digest (=source=, =source_key=, =digest=). Reverting to a previously observed state is not duplicated.
+- =incidents_current= is a SQLite view resolving the latest observed state for every record.
+- =analysis.changed_stop_outcomes()= surfaces stops whose disposition changed after initial filing.
+
+/Implementation note:/ Numeric fields (=lat=, =lon=, =is_stop=) are normalized prior to hashing so JSON integers (e.g., =-96=) and SQLite =REAL= round-trips (=-96.0=) produce identical digests. CI validates that no amendment is byte-identical to its original record.
+
+** Raw Payload Preservation
+=raw_records= retains the original JSON payload for every observed version of every record. Because rolling feeds purge older entries permanently, storing raw payloads (~0.7 MB/day gzipped; ~52 MB total vs. ~20 MB without raw payloads) ensures future parser improvements or newly mapped fields (such as CBPD response times/priority or Sarpy case status) can be backfilled historically. /(Note: 319 early records predate raw payload capture and can no longer be re-fetched.)/
+
+* Getting Started
+
+** Prerequisites & Installation
+Using [[https://docs.astral.sh/uv/][uv]] (recommended):
 #+begin_src sh
 uv venv .venv
 uv pip install --python .venv/bin/python -r requirements.txt
 #+end_src
 
-* use
+For ingestion-only environments (e.g., CI runners), =requirements-ingest.txt= provides the minimal dependency set.
+
+** Data Ingestion
 #+begin_src sh
-.venv/bin/python ingest.py --full        # first run, backfill
-.venv/bin/python ingest.py               # daily, last 30 days
-.venv/bin/python ingest.py cbpd sarpy    # one source at a time
-.venv/bin/python ingest.py opd_archive   # omaha 2015-2021 backfill
-.venv/bin/python app.py
+# Initial full backfill across default sources (opd, sarpy, cbpd, alpr, flock)
+.venv/bin/python ingest.py --full
+
+# Incremental daily pull (last 30 days)
+.venv/bin/python ingest.py
+
+# Pull specific sources only
+.venv/bin/python ingest.py cbpd sarpy
+
+# Backfill Omaha PD historical CSV archive (2015–2021)
+.venv/bin/python ingest.py opd_archive
 #+end_src
 
-* site
-build_site.py precomputes every figure into one self-contained
-site/index.html -- no server, no fetch, no dependencies, 38 kb of
-data. the workflow rebuilds it after each pull and deploys it to
-github pages. app.py stays as the exploration tool; it needs a live
-process and refilters 300k rows per interaction, which is fine for
-one person and wrong for the public.
-
+** Static Site Generation
+=build_site.py= precomputes all aggregates and figures into a single self-contained =site/index.html= (no backend server, no runtime API fetches, ~38 KB of embedded data) suitable for GitHub Pages:
 #+begin_src sh
 .venv/bin/python build_site.py && open site/index.html
 #+end_src
 
-the map's outlines come from raw_data/boundaries.geojson: douglas
-county city limits and boundary, plus sarpy county municipal
-boundaries. static reference geometry, so refreshing it is a rare
-manual step rather than part of the daily pull.
+** Interactive Exploration App
+=app.py= provides a live Dash/Plotly dashboard for ad-hoc local filtering across all records:
+#+begin_src sh
+.venv/bin/python app.py
+#+end_src
 
+** Municipal Boundaries
+Map outlines are sourced from =raw_data/boundaries.geojson= (Douglas County city/county limits and Sarpy County municipal boundaries; Pottawattamie County, IA does not publish comparable boundaries). Because this geometry is static, it is refreshed manually rather than during daily pulls:
 #+begin_src sh
 .venv/bin/python fetch_boundaries.py
 #+end_src
 
-pottawattamie county, iowa publishes neither, so council bluffs is
-unoutlined. douglas county sheriff publishes no incident or calls
-feed at all -- only a flock portal with counts -- so the area
-inside omaha's limits carries cameras and no stops.
+* Automated Archival & CI/CD
+The repository runs an automated pipeline via =.github/workflows/daily-pull.yml= and =ci/pull-publish.sh=:
+- *Schedule:* Runs twice daily at =11:17 UTC= and =23:17 UTC= (offset from the hour to avoid GitHub Actions load drops).
+- *Full Weekly Sweep:* On Sundays, all feeds are swept in full rather than the 30-day window so historical record amendments (particularly from OPD) are captured.
+- *Durable Storage:* Restores =metro.db.gz= from the =archive= GitHub Release, executes ingestion, refuses to publish if any source's row count shrinks, and uploads the updated database asset.
+- *Site Deployment:* Rebuilds =site/index.html= and deploys it via =actions/deploy-pages=.
+- *Freshness Alarms:* Fails loudly if any live feed (=opd=, =sarpy=, =cbpd=) has not produced new records in 7 days.
 
-* archive
-.github/workflows/daily-pull.yml runs at 11:17 and 23:17 utc and
-keeps the database as metro.db.gz on the "archive" release, so the
-archive does not depend on any one machine. each run restores that
-asset, pulls, refuses to publish if any source came back with fewer
-rows than it started with, then uploads and fails loudly if a feed
-has not moved in seven days.
+/Operational Notes:/
+1. *Bootstrapping:* Trigger the workflow manually with =bootstrap= enabled on the very first run to initialize the =archive= release. Never run =bootstrap= against a live archive, as it will overwrite records that have already aged out of rolling feeds.
+2. *Inactivity Timeout:* GitHub disables scheduled workflows after 60 days without repository activity (sending an email notice beforehand).
+3. *Local Cron Alternative:*
+   #+begin_src sh
+   0 6 * * *  cd /path/to/omaha-public-safety-archive && .venv/bin/python ingest.py
+   #+end_src
 
-sundays it sweeps every feed in full instead of the last 30 days,
-because a 30-day window cannot see an agency amending a record it
-filed months ago, and omaha does that.
+* Flock Search Audit Imports
+Flock Safety transparency portals (=transparency.flocksafety.com/<slug>=) protect CSV downloads behind Cloudflare challenges, preventing automated scraping. Because portals retain only a rolling 30-day window, exports must be collected manually via browser:
 
-first run: trigger it manually with bootstrap enabled, which pulls
-every feed in full and creates the release. after that the restore
-step is mandatory -- a bootstrap over a live archive throws away
-whatever has already aged out of the sarpy and council bluffs
-feeds.
+1. Download =public_search_audit.csv= from the portal (e.g., [[https://transparency.flocksafety.com/council-bluffs-ia-pd][Council Bluffs PD]]).
+2. Validate, file, and ingest the export:
+   #+begin_src sh
+   .venv/bin/python ingest.py --import-flock ~/Downloads/public_search_audit.csv
+   #+end_src
+   Pass =--agency <slug>= for portals other than Council Bluffs.
+3. Commit the generated file under =raw_data/flock/=.
 
-github disables scheduled workflows after 60 days without repo
-activity, and emails first. that is the most likely way this stops
-quietly.
+Search IDs are stable UUIDs, so overlapping exports deduplicate cleanly. To prevent data loss, CI automatically opens a reminder issue at *21 days* without a fresh export and fails the run at *27 days*.
 
-to run the pull locally instead:
+/Initial Findings (Council Bluffs baseline):/ Of the first 442 recorded searches, only 100 included a reason despite an access policy requiring one for every search. =user_id= is redacted upstream. The median search queried 466 camera networks (maximum: 6,072).
 
-#+begin_src sh
-0 6 * * *  cd /path/to/omaha-metro-blotter && .venv/bin/python ingest.py
-#+end_src
+* Methodology & Caveats
+- *Timestamps:* Upstream ArcGIS services return UTC epochs while their =WHERE= clauses differ (OPD and CBPD expect UTC; Sarpy expects Central). =ingest.py= normalizes all =occurred_at= values to local time (=America/Chicago=).
+- *Cross-Agency Normalization:* Incident taxonomies differ across agencies and are not directly comparable. =ingest.py= derives a unified =is_stop= flag per source, and stop outcomes compare citation and arrest rates via substring matching. Agencies that under-record warnings will naturally exhibit higher apparent citation rates.
+- *Camera Proximity Analysis:* All three local Flock portals prohibit traffic enforcement uses. When evaluating stop proximity to ALPR cameras, the baseline is restricted to non-stop calls from the *same reporting agencies* (Sarpy/CBPD). Comparing against the full archive artificially inflates proximity (2.6× within 200 m) because Omaha PD represents most of the archive and reports no stops; like-for-like comparison yields 1.19× (median distance 805 m for stops vs. 780 m for other calls).
+- *Theme Detection:* Plotly embeds colors at figure creation time. =assets/theme.js= reads =prefers-color-scheme= into a Dash store so =app.py= builds light/dark figures directly without runtime basemap restyling issues.
+- *Legacy Screenshots:* Images in =screenshots/= reflect the earlier 2015–2023 dashboard build.
 
-* raw
-raw_records keeps the feed's own json for every version of every
-record, keyed the same way amendments are. a parse that turns out
-wrong, or a field a feed adds later, can only be applied to history
-if the bytes were kept, and the rolling feeds mean there is no
-second chance to fetch them. the payloads already carry fields
-ingest does not map: council bluffs response times and priority,
-sarpy case status.
-
-it costs about 0.7 mb gzipped a day and roughly triples the
-database: 20 mb published without it, 52 mb with. 319 records
-predate it and their raw is gone; the feeds no longer serve them.
-
-* flock search audit
-transparency.flocksafety.com/<slug> publishes camera counts, plate
-reads, search counts and each agency's sharing network. council
-bluffs also offers the search audit itself as a csv: one row per
-search, with a timestamp, how many camera networks it reached and
-a free-text reason.
-
-cloudflare serves a challenge to every non-browser client, so
-ingest.py cannot fetch it. collecting is manual: open the portal,
-click "download csv", then
-
-#+begin_src sh
-.venv/bin/python ingest.py --import-flock ~/Downloads/public_search_audit.csv
-#+end_src
-
-which checks the columns, files it under the right slug and loads
-it. commit what it writes. every export is named
-public_search_audit.csv with the agency nowhere inside, so pass
---agency for any portal other than council bluffs.
-
-loading is not manual -- the flock source runs in the daily job and
-picks up whatever is committed. search ids are stable uuids, so
-overlapping exports dedupe and re-importing the same window is a
-no-op.
-
-the portals keep 30 days. miss a month and that month is gone, so
-the workflow warns at 21 days since the last export and fails the
-run at 27, while there is still time to act.
-
-as of the first export, 100 of 442 council bluffs searches carried
-any reason at all, against an access policy stating that all access
-requires one. userid is redacted upstream, so no search can be
-attributed to a person. the median search reached 466 camera
-networks; the largest reached 6072.
-
-all three portals list traffic enforcement under prohibited uses,
-which is what the camera-proximity panel is measuring against.
-
-* amendments
-agencies edit records after publishing them: a disposition changes,
-a case reopens, a record is withdrawn. nothing in the incidents
-table is ever updated, so what an agency published first stays
-readable. every later version the feed serves lands in
-incident_amendments, and incidents_current is the newest version of
-each record. analysis.changed_stop_outcomes() lists stops whose
-disposition changed after filing.
-
-a version is keyed on the hash of its payload, so a record that
-reverts to a payload already on file is not recorded again. this
-holds the set of distinct states observed, not a strict timeline.
-
-the hash has to survive a round trip through sqlite. a lon of -96
-arrives from the feed as a json int and comes back out of a REAL
-column as -96.0, so lat, lon and is_stop are coerced before
-hashing. get this wrong and every affected record is filed as
-amended on every run, forever. the workflow fails if any amendment
-is byte-identical to its original.
-
-* notes
-all three arcgis services return utc epochs; their where-clause
-literals do not agree (opd and council bluffs utc, sarpy central).
-ingest.py stores occurred_at in local time.
-
-each feed has its own taxonomy and none of them are comparable, so
-ingest.py derives one cross-agency flag, is_stop, per source. stop
-outcomes compare citation and arrest rate by substring, which is
-all the two disposition vocabularies support: an agency that
-records warnings less thoroughly shows a higher citation rate for
-that reason alone.
-
-colour scheme follows prefers-color-scheme. plotly writes colours
-into the figure, so assets/theme.js reports the media query into a
-store and app.py builds each figure from it. restyling after the
-fact does not work: swapping a maplibre basemap at runtime leaves
-it rebuilding with no data layers.
-
-the camera-proximity panel compares stops against other calls from
-the same agencies. the baseline has to be restricted that way: run
-against the whole archive it shows stops 2.6x more likely to be
-within 200m of a camera, but most of the archive is omaha, which
-reports no stops, so that number measures geography rather than
-enforcement. like for like it is 1.19x, and median distance is
-805m for stops against 780m for everything else -- no meaningful
-separation.
-
-raw_data/ingress.db, the old 2015-2023 sqlite build, and the yearly
-Incidents_*.csv downloads are gone from the tree: their LFS objects
-survive nowhere, nothing reads them, and ingest.py fetches the city's
-CSVs itself.
-
-* screenshots
-screenshots/*.png are from the previous 2015-2023 dashboard.
+* License
+Licensed under the ISC-style license in [[file:LICENSE][LICENSE]].
