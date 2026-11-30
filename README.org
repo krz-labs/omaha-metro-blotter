@@ -4,9 +4,9 @@
 Support this project through [[https://github.com/sponsors/ccleberg][GitHub Sponsors]].
 
 * Overview
-Public safety and automated license plate reader (ALPR) transparency feeds across the Omaha–Council Bluffs metro area largely operate on rolling windows—deleting historical records once they age out.
+Public safety and automated license plate reader (ALPR) transparency feeds across the Omaha–Council Bluffs metro area largely operate on rolling windows and delete historical records once they age out.
 
-*Omaha Public Safety Archive* continuously ingests, versions, and archives these public feeds into a durable SQLite database, tracks post-publication record amendments, and publishes a self-contained static dashboard to GitHub Pages alongside an interactive local exploration app.
+*Omaha Public Safety Archive* ingests, versions, and archives these feeds into a SQLite database, tracks amendments made after publication, and publishes a self-contained static dashboard to GitHub Pages. A local interactive app is included for exploring the data.
 
 * Data Coverage
 
@@ -32,12 +32,12 @@ Agencies frequently modify records after initial publication (e.g., updating a d
 - =incidents= stores each record *as first observed* and is never updated in place.
 - =incident_amendments= records every distinct subsequent version observed, keyed on a normalized payload digest (=source=, =source_key=, =digest=). Reverting to a previously observed state is not duplicated.
 - =incidents_current= is a SQLite view resolving the latest observed state for every record.
-- =analysis.changed_stop_outcomes()= surfaces stops whose disposition changed after initial filing.
+- =analysis.changed_stop_outcomes()= lists stops whose disposition changed after initial filing.
 
-/Implementation note:/ Numeric fields (=lat=, =lon=, =is_stop=) are normalized prior to hashing so JSON integers (e.g., =-96=) and SQLite =REAL= round-trips (=-96.0=) produce identical digests. CI validates that no amendment is byte-identical to its original record.
+/Implementation note:/ Numeric fields (=lat=, =lon=, =is_stop=) are normalized before hashing so JSON integers (e.g., =-96=) and SQLite =REAL= round-trips (=-96.0=) produce identical digests. CI checks that no amendment is byte-identical to its original record.
 
 ** Raw Payload Preservation
-=raw_records= retains the original JSON payload for every observed version of every record. Because rolling feeds purge older entries permanently, storing raw payloads (~0.7 MB/day gzipped; ~52 MB total vs. ~20 MB without raw payloads) ensures future parser improvements or newly mapped fields (such as CBPD response times/priority or Sarpy case status) can be backfilled historically. /(Note: 319 early records predate raw payload capture and can no longer be re-fetched.)/
+=raw_records= retains the original JSON payload for every observed version of every record. Because rolling feeds purge older entries permanently, storing raw payloads (~0.7 MB/day gzipped; ~52 MB total vs. ~20 MB without raw payloads) lets later parser fixes or newly mapped fields (such as CBPD response times/priority or Sarpy case status) be backfilled. /(Note: 319 early records predate raw payload capture and can no longer be re-fetched.)/
 
 * Getting Started
 
@@ -72,27 +72,27 @@ For ingestion-only environments (e.g., CI runners), =requirements-ingest.txt= pr
 #+end_src
 
 ** Interactive Exploration App
-=app.py= provides a live Dash/Plotly dashboard for ad-hoc local filtering across all records:
+=app.py= runs a local Dash/Plotly dashboard for filtering all records:
 #+begin_src sh
 .venv/bin/python app.py
 #+end_src
 
 ** Municipal Boundaries
-Map outlines are sourced from =raw_data/boundaries.geojson= (Douglas County city/county limits and Sarpy County municipal boundaries; Pottawattamie County, IA does not publish comparable boundaries). Because this geometry is static, it is refreshed manually rather than during daily pulls:
+Map outlines come from =raw_data/boundaries.geojson= (Douglas County city/county limits and Sarpy County municipal boundaries; Pottawattamie County, IA does not publish comparable boundaries). The boundaries rarely change, so they are refreshed by hand rather than in the daily pull:
 #+begin_src sh
 .venv/bin/python fetch_boundaries.py
 #+end_src
 
 * Automated Archival & CI/CD
-The repository runs an automated pipeline via =.github/workflows/daily-pull.yml= and =ci/pull-publish.sh=:
+=.github/workflows/daily-pull.yml= and =ci/pull-publish.sh= run the pipeline:
 - *Schedule:* Runs twice daily at =11:17 UTC= and =23:17 UTC= (offset from the hour to avoid GitHub Actions load drops).
 - *Full Weekly Sweep:* On Sundays, all feeds are swept in full rather than the 30-day window so historical record amendments (particularly from OPD) are captured.
-- *Durable Storage:* Restores =metro.db.gz= from the =archive= GitHub Release, executes ingestion, refuses to publish if any source's row count shrinks, and uploads the updated database asset.
+- *Storage:* Restores =metro.db.gz= from the =archive= GitHub Release, runs ingestion, refuses to publish if any source's row count shrinks, and uploads the updated database asset.
 - *Site Deployment:* Rebuilds =site/index.html= and deploys it via =actions/deploy-pages=.
-- *Freshness Alarms:* Fails loudly if any live feed (=opd=, =sarpy=, =cbpd=) has not produced new records in 7 days.
+- *Freshness Alarms:* Fails the run if any live feed (=opd=, =sarpy=, =cbpd=) has not produced new records in 7 days.
 
 /Operational Notes:/
-1. *Bootstrapping:* Trigger the workflow manually with =bootstrap= enabled on the very first run to initialize the =archive= release. Never run =bootstrap= against a live archive, as it will overwrite records that have already aged out of rolling feeds.
+1. *Bootstrapping:* Trigger the workflow manually with =bootstrap= enabled on the first run to initialize the =archive= release. Never run =bootstrap= against a live archive, because it overwrites records that have already aged out of rolling feeds.
 2. *Inactivity Timeout:* GitHub disables scheduled workflows after 60 days without repository activity (sending an email notice beforehand).
 3. *Local Cron Alternative:*
    #+begin_src sh
@@ -100,7 +100,7 @@ The repository runs an automated pipeline via =.github/workflows/daily-pull.yml=
    #+end_src
 
 * Flock Search Audit Imports
-Flock Safety transparency portals (=transparency.flocksafety.com/<slug>=) protect CSV downloads behind Cloudflare challenges, preventing automated scraping. Because portals retain only a rolling 30-day window, exports must be collected manually via browser:
+Flock Safety transparency portals (=transparency.flocksafety.com/<slug>=) protect CSV downloads behind Cloudflare challenges, preventing automated scraping. Because portals retain only a rolling 30-day window, exports must be downloaded by hand in a browser:
 
 1. Download =public_search_audit.csv= from the portal (e.g., [[https://transparency.flocksafety.com/council-bluffs-ia-pd][Council Bluffs PD]]).
 2. Validate, file, and ingest the export:
@@ -110,14 +110,14 @@ Flock Safety transparency portals (=transparency.flocksafety.com/<slug>=) protec
    Pass =--agency <slug>= for portals other than Council Bluffs.
 3. Commit the generated file under =raw_data/flock/=.
 
-Search IDs are stable UUIDs, so overlapping exports deduplicate cleanly. To prevent data loss, CI automatically opens a reminder issue at *21 days* without a fresh export and fails the run at *27 days*.
+Search IDs are stable UUIDs, so overlapping exports deduplicate. To prevent gaps, CI opens a reminder issue at *21 days* without a fresh export and fails the run at *27 days*.
 
 /Initial Findings (Council Bluffs baseline):/ Of the first 442 recorded searches, only 100 included a reason despite an access policy requiring one for every search. =user_id= is redacted upstream. The median search queried 466 camera networks (maximum: 6,072).
 
 * Methodology & Caveats
 - *Timestamps:* Upstream ArcGIS services return UTC epochs while their =WHERE= clauses differ (OPD and CBPD expect UTC; Sarpy expects Central). =ingest.py= normalizes all =occurred_at= values to local time (=America/Chicago=).
-- *Cross-Agency Normalization:* Incident taxonomies differ across agencies and are not directly comparable. =ingest.py= derives a unified =is_stop= flag per source, and stop outcomes compare citation and arrest rates via substring matching. Agencies that under-record warnings will naturally exhibit higher apparent citation rates.
-- *Camera Proximity Analysis:* All three local Flock portals prohibit traffic enforcement uses. When evaluating stop proximity to ALPR cameras, the baseline is restricted to non-stop calls from the *same reporting agencies* (Sarpy/CBPD). Comparing against the full archive artificially inflates proximity (2.6× within 200 m) because Omaha PD represents most of the archive and reports no stops; like-for-like comparison yields 1.19× (median distance 805 m for stops vs. 780 m for other calls).
+- *Cross-Agency Normalization:* Incident taxonomies differ across agencies and are not directly comparable. =ingest.py= derives a unified =is_stop= flag per source, and stop outcomes compare citation and arrest rates via substring matching. Agencies that under-record warnings show higher apparent citation rates.
+- *Camera Proximity Analysis:* All three local Flock portals prohibit traffic enforcement uses. When evaluating stop proximity to ALPR cameras, the baseline is restricted to non-stop calls from the *same reporting agencies* (Sarpy/CBPD). Comparing against the full archive inflates proximity (2.6× within 200 m) because Omaha PD represents most of the archive and reports no stops; like-for-like comparison yields 1.19× (median distance 805 m for stops vs. 780 m for other calls).
 - *Theme Detection:* Plotly embeds colors at figure creation time. =assets/theme.js= reads =prefers-color-scheme= into a Dash store so =app.py= builds light/dark figures directly without runtime basemap restyling issues.
 - *Legacy Screenshots:* Images in =screenshots/= reflect the earlier 2015–2023 dashboard build.
 
